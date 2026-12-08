@@ -20,6 +20,9 @@ work. Celery adds retries and periodic tasks, which auto-resolve needs.
 - **Worker concurrency of 1:** avoids races when opening alerts. A unique index on active
   alerts, `(rule_id, signal_id)`, is the second line of defence.
 
+**Why not Redis as the broker:** it keeps data in memory and needs persistence configured to
+survive a restart, while RabbitMQ provides durable queues and acknowledgements by design.
+
 **Trade-off:** a single worker process limits throughput.
 
 ## 3. One PostgreSQL instance, separate table ownership
@@ -30,13 +33,7 @@ and make a later split possible.
 **Trade-off:** the database is a shared point of failure, and contributing observations
 are stored twice.
 
-## 4. No Redis cache
-
-Active alerts change constantly, so cached responses would be stale or continually
-invalidated. Indexed PostgreSQL queries should be sufficient. We would revisit this if
-measurements showed otherwise.
-
-## 5. What counts as the same signal
+## 4. What counts as the same signal
 
 Same rule, and frequency within a configurable tolerance (default ±100 kHz), regardless
 of sensor. Measured frequency drifts slightly, so exact comparison would split one
@@ -45,14 +42,14 @@ transmission into several alerts.
 **Trade-off:** two distant transmitters on the same frequency are treated as one signal.
 Using `location` would fix this.
 
-## 6. What counts as persisting
+## 5. What counts as persisting
 
 Elapsed time alone is not enough. With `min_duration_s: 10`, two strong observations at
 second 0 and second 10 with nothing in between do **not** open an alert, because they
 could be two separate bursts.
 
 A signal persists while the gap between consecutive matches is at most `max_gap_s`. A
-longer gap before the alert opens restarts the duration count. The proposed default is
+longer gap before the alert opens restarts the duration count. The default is
 5 seconds: the sample alert in the task has 47 occurrences in 92 seconds, or about one
 every 2 seconds.
 
