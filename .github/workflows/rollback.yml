@@ -1,0 +1,23 @@
+name: Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "'previous', or the full SHA of a commit on main"
+        required: true
+        default: previous
+
+permissions: {}
+
+jobs:
+  rollback:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, rf-vm]
+    timeout-minutes: 15
+    concurrency: deploy
+    steps:
+      - name: Roll back
+        env:
+          VERSION: ${{ inputs.version }}
+        run: sudo /usr/local/sbin/rf-deploy "$VERSION"
