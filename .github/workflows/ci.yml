@@ -1,0 +1,103 @@
+name: CI/CD
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.service }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [ingest, alerts]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: rf
+          POSTGRES_PASSWORD: rf # throwaway test database
+          POSTGRES_DB: rf
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rf"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: services/${{ matrix.service }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: services/${{ matrix.service }}/requirements*.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint
+        run: |
+          ruff check .
+          ruff format --check .
+
+      - name: Test
+        run: python -m pytest
+
+  build:
+    name: build (${{ matrix.service }})
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        service: [ingest, alerts]
+    env:
+      IMAGE: ghcr.io/sapirna/triarii_rf/${{ matrix.service }}:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build image
+        run: >-
+          docker build --tag "$IMAGE"
+          --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
+          --label "org.opencontainers.image.revision=$GITHUB_SHA"
+          services/${{ matrix.service }}
+
+      - name: Push image
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"
+
+  deploy:
+    needs: build
+    # The runner inside the VM.
+    runs-on: [self-hosted, rf-vm]
+    timeout-minutes: 15
+    permissions: {}
+    concurrency: deploy
+    steps:
+      - name: Deploy this commit (rolls back if it is unhealthy)
+        run: sudo /usr/local/sbin/rf-deploy "$GITHUB_SHA"
+
+  verify:
+    needs: deploy
+    runs-on: [self-hosted, rf-vm]
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Smoke test
+        run: |
+          curl -fsS --retry 5 --retry-all-errors http://localhost/health
+          curl -fsS --retry 5 --retry-all-errors http://localhost/alerts/health

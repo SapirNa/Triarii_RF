@@ -1,0 +1,172 @@
+#cloud-config
+# Prepares the Ubuntu 24.04 VM on first boot. Usage: see README.md.
+
+write_files:
+  # Limit container logs so they cannot fill the disk.
+  - path: /etc/docker/daemon.json
+    content: |
+      {
+        "log-driver": "json-file",
+        "log-opts": { "max-size": "10m", "max-file": "3" }
+      }
+
+  # Limit system logs too.
+  - path: /etc/systemd/journald.conf.d/size.conf
+    content: |
+      [Journal]
+      SystemMaxUse=200M
+
+  - path: /usr/local/sbin/provision.sh
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      export DEBIAN_FRONTEND=noninteractive
+      systemctl restart systemd-journald
+
+      # Docker Engine and the Compose plugin, from Docker's apt repository.
+      apt-get update -q
+      apt-get install -yq ca-certificates curl git openssl ufw
+      curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+      chmod a+r /etc/apt/keyrings/docker.asc
+      . /etc/os-release
+      echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" \
+        > /etc/apt/sources.list.d/docker.list
+      apt-get update -q
+      apt-get install -yq docker-ce docker-ce-cli containerd.io docker-compose-plugin
+      systemctl enable --now docker
+
+      # Generate the secrets once, on the VM. They never leave it.
+      install -d -m 0750 /opt/rf-alert-manager
+      if [ ! -f /opt/rf-alert-manager/.env ]; then
+        umask 077
+        {
+          echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"
+          echo "RABBITMQ_PASSWORD=$(openssl rand -hex 24)"
+        } > /opt/rf-alert-manager/.env
+      fi
+
+      # Firewall: SSH and HTTP only. Docker bypasses ufw for published ports, so
+      # compose.yaml must publish only the proxy on public interfaces.
+      ufw allow OpenSSH
+      ufw allow 80/tcp
+      ufw --force enable
+
+  - path: /usr/local/sbin/rf-deploy
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      # Deploys a commit from main, or returns to the previous version.
+      # Usage: rf-deploy <full-commit-sha> | rf-deploy previous
+      #
+      # This is the only command the CI runner may run as root. It accepts only commits
+      # that are already on main, so a pull request cannot deploy its own code.
+      set -euo pipefail
+
+      REPO=https://github.com/SapirNa/Triarii_RF.git
+      IMAGES=ghcr.io/sapirna/triarii_rf
+      BASE=/opt/rf-alert-manager
+      SRC=$BASE/repo
+
+      exec 9>/run/rf-deploy.lock
+      flock -w 600 9
+
+      compose() { docker compose --project-directory "$SRC" --env-file "$BASE/.env" "$@"; }
+
+      healthy() {
+        for _ in $(seq 15); do
+          if curl -fsS -m 3 http://localhost/health && curl -fsS -m 3 http://localhost/alerts/health; then
+            echo
+            return 0
+          fi
+          sleep 2
+        done
+        return 1
+      }
+
+      # The proxy is recreated rather than reloaded: after a reload, old Nginx workers
+      # can still answer, and the health check would pass with a broken configuration.
+      activate() {
+        export IMAGE_TAG=$1
+        git -C "$SRC" checkout -qf "$1" &&
+          compose pull -q --policy missing &&
+          compose up -d --no-build --remove-orphans --wait --wait-timeout 180 &&
+          compose up -d --no-build --no-deps --force-recreate proxy &&
+          healthy
+      }
+
+      current=$(cat "$BASE/current" 2>/dev/null || true)
+      previous=$(cat "$BASE/previous" 2>/dev/null || true)
+      target=${1:-}
+      if [ "$target" = previous ]; then
+        target=$previous
+      fi
+      if [[ ! $target =~ ^[0-9a-f]{40}$ ]]; then
+        echo "Expected a full commit SHA, or 'previous' after at least two deployments." >&2
+        exit 2
+      fi
+
+      [ -d "$SRC/.git" ] || git clone -q --no-checkout "$REPO" "$SRC"
+      git -C "$SRC" fetch -q origin main
+      if ! git -C "$SRC" merge-base --is-ancestor "$target" origin/main; then
+        echo "$target is not on main." >&2
+        exit 2
+      fi
+
+      echo "Deploying $target (current: ${current:-none})"
+      if ! activate "$target"; then
+        echo "Deployment of $target failed." >&2
+        if [ -n "$current" ] && [ "$current" != "$target" ]; then
+          echo "Returning to $current." >&2
+          activate "$current" || echo "Rollback failed too." >&2
+        fi
+        exit 1
+      fi
+
+      if [ "$target" != "$current" ]; then
+        previous=$current
+        echo "$previous" > "$BASE/previous"
+        echo "$target" > "$BASE/current"
+      fi
+
+      # Keep only the current and previous images, so old ones cannot fill the disk.
+      docker image ls --format '{{.Repository}}:{{.Tag}}' | while read -r image; do
+        case $image in
+          "$IMAGES"/*:"$target" | "$IMAGES"/*:"${previous:-none}") ;;
+          "$IMAGES"/*) docker image rm "$image" > /dev/null || true ;;
+        esac
+      done
+      echo "Running version: $target"
+
+  - path: /usr/local/sbin/install-runner
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      # Registers this VM as a GitHub Actions runner. Run once.
+      # Usage: install-runner <registration-token>
+      set -euo pipefail
+
+      URL=https://github.com/SapirNa/Triarii_RF
+      VERSION=2.338.2
+      SHA256=baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40
+
+      # The runner user is not in the docker group: its only privilege is rf-deploy.
+      id runner > /dev/null 2>&1 || useradd --create-home --shell /bin/bash runner
+      echo 'runner ALL=(root) NOPASSWD: /usr/local/sbin/rf-deploy' > /etc/sudoers.d/runner
+      chmod 0440 /etc/sudoers.d/runner
+
+      install -d -o runner -g runner /opt/actions-runner
+      cd /opt/actions-runner
+      curl -fsSL -o /tmp/runner.tgz \
+        "https://github.com/actions/runner/releases/download/v$VERSION/actions-runner-linux-x64-$VERSION.tar.gz"
+      echo "$SHA256  /tmp/runner.tgz" | sha256sum -c -
+      sudo -u runner tar xzf /tmp/runner.tgz
+      rm /tmp/runner.tgz
+      ./bin/installdependencies.sh
+      sudo -u runner ./config.sh --unattended --replace --url "$URL" --token "$1" \
+        --name rf-alert-manager --labels rf-vm
+      ./svc.sh install runner
+      ./svc.sh start
+
+runcmd:
+  - /usr/local/sbin/provision.sh
