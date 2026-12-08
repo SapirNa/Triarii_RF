@@ -174,3 +174,27 @@ erDiagram
 - The primary key of `alert_observations` means an observation counts once per rule, even
   if its message is delivered twice. With `alert_id` in the key instead, a message
   redelivered after the alert was resolved would open a false new alert.
+
+## Deployment
+
+```mermaid
+flowchart LR
+    M[Merge to main] --> T[Test] --> B[Build images]
+    B -->|tagged with commit SHA| G[(GHCR)]
+    B --> R
+
+    subgraph VM["Ubuntu 24.04 VM"]
+        R[GitHub Actions runner] -->|sudo| D[rf-deploy]
+        D --> S[Docker Compose stack]
+    end
+
+    G -->|pull| D
+```
+
+- Tests and builds run on GitHub-hosted runners. Deploy, verify and rollback run inside the VM.
+- `rf-deploy` starts the requested version and checks its health. If that fails, it returns to
+  the previous version and the pipeline fails.
+- The firewall allows only SSH and HTTP. Container logs are limited to 30 MB each and system
+  logs to 200 MB.
+- Docker starts on boot and restarts the containers. Database and queue data are kept in
+  volumes.
