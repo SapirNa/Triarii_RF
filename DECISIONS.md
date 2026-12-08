@@ -56,12 +56,23 @@ every 2 seconds.
 **Trade-off:** a sensor that reports less often than `max_gap_s` cannot open an alert
 on its own.
 
+## 6. Local VM with a self-hosted runner
+
+The VM runs Ubuntu 24.04 and is defined with Vagrant, so reviewers can recreate it without a
+cloud account.
+
+GitHub-hosted runners cannot reach a local VM, so a self-hosted GitHub Actions runner inside
+the VM performs the deployment. It connects outbound to GitHub, so no inbound port is needed.
+It should run only deploy jobs from `main`, never pull request code. Tests and image builds run
+on GitHub-hosted runners.
+
+**Trade-off:** deployments work only while the host machine and the VM are running.
+
 ## Open questions
 
 - Late and out-of-order observations
 - Whether a signal that is still active reopens an alert after a manual resolve
 - Batch validation: reject the whole batch or only the invalid items
-- Local or cloud VM, and how the pipeline reaches it
 
 ## Not production-ready
 
