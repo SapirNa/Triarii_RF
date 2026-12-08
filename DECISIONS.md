@@ -58,8 +58,13 @@ on its own.
 
 ## 6. Local VM with a self-hosted runner
 
-The VM runs Ubuntu 24.04 and is defined with Vagrant, so reviewers can recreate it without a
+The VM runs Ubuntu 24.04 and is created with Multipass. Everything installed on it is defined
+in `infra/cloud-init.yaml`, so reviewers can recreate it on Windows, macOS or Linux without a
 cloud account.
+
+We started with Vagrant and VirtualBox, but the VM repeatedly hung during boot on the
+development machine, where the Windows hypervisor is always active. On Windows Pro, Multipass
+uses that hypervisor directly.
 
 GitHub-hosted runners cannot reach a local VM, so a self-hosted GitHub Actions runner inside
 the VM performs the deployment. It connects outbound to GitHub, so no inbound port is needed.
