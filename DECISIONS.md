@@ -70,8 +70,14 @@ uses that hypervisor directly.
 
 GitHub-hosted runners cannot reach a local VM, so a self-hosted GitHub Actions runner inside
 the VM performs the deployment. It connects outbound to GitHub, so no inbound port is needed.
-It should run only deploy jobs from `main`, never pull request code. Tests and image builds run
-on GitHub-hosted runners.
+Tests and image builds run on GitHub-hosted runners.
+
+The repository is public, so the runner is restricted:
+
+- It has no access to Docker. The only command it can run as root is `rf-deploy`, which accepts
+  only commits that are already on `main`.
+- Workflows from external contributors need manual approval.
+- Deployment needs no secrets in GitHub. The passwords are generated on the VM and stay there.
 
 **Trade-off:** deployments work only while the host machine and the VM are running.
 
@@ -103,9 +109,30 @@ is safe because duplicates are ignored in both services.
 **Trade-off:** the check compares sensor timestamps with the server clock, so clocks must be
 synchronised.
 
-## Open questions
+## 10. Late and out-of-order observations
 
-- Late and out-of-order observations
+All rule calculations use the observation timestamp, not the arrival time.
+
+- **Before an alert opens:** the run is recalculated in timestamp order, so a late observation
+  can fill a gap. Observations from seconds 0, 4 and 12 do not open an alert, but when the one
+  from second 8 arrives, the run is complete and the alert opens.
+- **While an alert is active:** a late observation updates `occurrences`, sensors and peak
+  power. `last_seen` never moves backwards.
+- **After an alert is resolved:** a late observation is stored but does not reopen it.
+
+**Trade-off:** there is no limit on lateness, so old data sent in bulk can open an alert for
+something that has already ended. It resolves after `resolve_after_s` without new matches.
+
+## 11. Framework and database
+
+- **FastAPI:** the API is mostly JSON validation, which FastAPI does from type definitions. It is
+  small and generates API documentation. Django would add features that are not needed here.
+- **PostgreSQL:** alerts need transactions, row locks and a partial unique index, so that two
+  processes cannot open or change the same alert inconsistently. Queries by time, sensor and
+  frequency suit a relational database.
+
+**Trade-off:** at a much higher observation rate, a time-series extension such as TimescaleDB
+would suit the observations table better.
 
 ## Not production-ready
 
@@ -113,6 +140,16 @@ synchronised.
 - The API has no authentication or TLS.
 - Tables are created at startup. There are no schema migrations.
 - Old observations and alerts are never deleted.
+- Timestamps in the future are accepted. A sensor with a wrong clock could keep an alert open
+  until that time.
 - A message that fails for a reason other than a database outage is logged and dropped.
   There is no dead-letter queue.
 - A rule from `rules.yaml` that was deleted through the API returns on the next restart.
+
+## With more time
+
+- The optional `multi_sensor` rule
+- Limits on late and future timestamps
+- Prometheus and Grafana dashboards
+- Authentication, TLS and database migrations
+- Zero-downtime deployment
