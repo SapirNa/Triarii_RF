@@ -5,7 +5,9 @@
 Ingest answers "does the rule's condition hold?", including `min_duration_s`. Alerts
 answers "what is the state of the alert?".
 
-**Trade-off:** Ingest has to keep state for each signal.
+**Trade-off:** Ingest has to track signals. It stores only signals that have already
+persisted for `min_duration_s`. Before that, it recalculates the run from the stored
+observations, in event-time order.
 
 ## 2. RabbitMQ with Celery
 
@@ -73,12 +75,44 @@ on GitHub-hosted runners.
 
 **Trade-off:** deployments work only while the host machine and the VM are running.
 
+## 7. Batch validation
+
+Valid items are stored and invalid ones are returned with their index and the reason
+(HTTP 207), so one faulty reading does not block the rest. If every item is invalid, the
+response is 422.
+
+**Trade-off:** clients must check the response body, not only the status code.
+
+## 8. When RabbitMQ is unavailable
+
+Match messages are published before the database commit. If publishing fails, the request
+is rolled back and returns 503, so the sensor can resend it without losing a match. Resending
+is safe because duplicates are ignored in both services.
+
+**Trade-off:** requests that contain a match are rejected while RabbitMQ is down.
+
+## 9. Resolving alerts
+
+- **Automatic:** an alert resolves when `resolve_after_s` seconds have passed since both the
+  last matching observation was measured and the last match was processed. The second
+  condition keeps it active while delayed observations are still arriving.
+- **After a resolution:** only an observation measured after it can open a new alert.
+  Otherwise a delayed message could reopen an alert that a user has just resolved. If the
+  signal is still transmitting after a manual resolve, a new alert opens.
+
+**Trade-off:** the check compares sensor timestamps with the server clock, so clocks must be
+synchronised.
+
 ## Open questions
 
 - Late and out-of-order observations
-- Whether a signal that is still active reopens an alert after a manual resolve
-- Batch validation: reject the whole batch or only the invalid items
 
 ## Not production-ready
 
 - Everything runs on one VM, which is a single point of failure.
+- The API has no authentication or TLS.
+- Tables are created at startup. There are no schema migrations.
+- Old observations and alerts are never deleted.
+- A message that fails for a reason other than a database outage is logged and dropped.
+  There is no dead-letter queue.
+- A rule from `rules.yaml` that was deleted through the API returns on the next restart.
