@@ -123,6 +123,17 @@ All rule calculations use the observation timestamp, not the arrival time.
 **Trade-off:** there is no limit on lateness, so old data sent in bulk can open an alert for
 something that has already ended. It resolves after `resolve_after_s` without new matches.
 
+## 11. Framework and database
+
+- **FastAPI:** the API is mostly JSON validation, which FastAPI does from type definitions. It is
+  small and generates API documentation. Django would add features that are not needed here.
+- **PostgreSQL:** alerts need transactions, row locks and a partial unique index, so that two
+  processes cannot open or change the same alert inconsistently. Queries by time, sensor and
+  frequency suit a relational database.
+
+**Trade-off:** at a much higher observation rate, a time-series extension such as TimescaleDB
+would suit the observations table better.
+
 ## Not production-ready
 
 - Everything runs on one VM, which is a single point of failure.
