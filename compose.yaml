@@ -36,6 +36,35 @@ services:
     environment: *app-env
     depends_on: *app-depends
 
+  alerts-worker:
+    image: ghcr.io/sapirna/triarii_rf/alerts:${IMAGE_TAG:-dev}
+    command: celery -A app.worker worker --loglevel=info --concurrency=1 -n alerts@%h --without-gossip --without-mingle
+    restart: unless-stopped
+    environment: *app-env
+    # The API creates the tables.
+    depends_on: &alerts-depends
+      alerts-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.worker inspect ping -d alerts@$$HOSTNAME"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 60s
+      start_interval: 5s
+
+  alerts-beat:
+    image: ghcr.io/sapirna/triarii_rf/alerts:${IMAGE_TAG:-dev}
+    command: celery -A app.worker beat --loglevel=warning --schedule=/tmp/beat --pidfile=
+    restart: unless-stopped
+    environment: *app-env
+    depends_on: *alerts-depends
+    # Replaces the image's HTTP check. Beat is the container's main process, so the
+    # container stops, and is restarted, if it fails.
+    healthcheck:
+      test: ["CMD", "true"]
+      interval: 5s
+
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped

@@ -88,7 +88,7 @@ Both services use one PostgreSQL instance, but each table is written by one serv
 | Ingest | `observations` | `observation_id` | Every valid observation |
 | Ingest | `sensors` | `sensor_id` | Known sensors and last-seen time |
 | Ingest | `rules` | `rule_id` | Rule configuration |
-| Ingest | `signals` | `signal_id` | Tracking state per signal, kept across restarts |
+| Ingest | `signals` | `signal_id` | Signals that have persisted for `min_duration_s` |
 | Alerts | `alerts` | `alert_id` | Alerts and their state |
 | Alerts | `alert_observations` | `rule_id` + `observation_id` | Copy of each contributing observation |
 
@@ -130,9 +130,8 @@ erDiagram
         uuid signal_id PK
         text rule_id FK
         float frequency_mhz
-        timestamptz streak_start
+        timestamptz first_match
         timestamptz last_match
-        boolean qualified
     }
     alerts {
         text alert_id PK
@@ -147,6 +146,9 @@ erDiagram
         int occurrences
         float peak_power_dbm
         int resolve_after_s
+        timestamptz updated_at
+        timestamptz acknowledged_at
+        timestamptz resolved_at
     }
     alert_observations {
         text rule_id PK
@@ -162,6 +164,8 @@ erDiagram
     }
 ```
 
+- `observation_id` is derived from the observation's content, so resending the same
+  observation stores it once.
 - There are no foreign keys between the two services' tables. Alerts gets everything it
   needs from the message, including `severity` and `resolve_after_s`, and alert history
   survives when a rule is deleted.

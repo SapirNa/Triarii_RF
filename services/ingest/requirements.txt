@@ -1,2 +1,7 @@
+celery==5.7.0
 fastapi==0.165.2
+prometheus-client==0.26.0
+psycopg[binary]==3.3.10
+PyYAML==6.0.4
+SQLAlchemy==2.1.10
 uvicorn==0.56.0
