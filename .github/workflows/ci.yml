@@ -15,6 +15,20 @@ jobs:
       fail-fast: false
       matrix:
         service: [ingest, alerts]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: rf
+          POSTGRES_PASSWORD: rf # throwaway test database
+          POSTGRES_DB: rf
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rf"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     defaults:
       run:
         working-directory: services/${{ matrix.service }}
